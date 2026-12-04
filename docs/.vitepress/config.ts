@@ -17,7 +17,12 @@ export default defineConfig({
   lastUpdated: true,
   // 教程里的示例地址指向本地 demo 服务，构建时无需校验
   ignoreDeadLinks: [/^http:\/\/localhost/],
-  head: [['link', { rel: 'icon', type: 'image/svg+xml', href: `${base}logo.svg` }]],
+  head: [
+    ['link', { rel: 'icon', type: 'image/svg+xml', href: `${base}logo.svg` }],
+    ['link', { rel: 'manifest', href: `${base}manifest.webmanifest` }],
+    ['link', { rel: 'apple-touch-icon', href: `${base}icons/apple-touch-icon.png` }],
+    ['meta', { name: 'theme-color', content: '#ffffff' }],
+  ],
   themeConfig: {
     logo: '/logo.svg',
     nav: [
