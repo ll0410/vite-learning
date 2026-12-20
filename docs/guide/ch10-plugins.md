@@ -36,21 +36,20 @@ Vite 的插件接口**兼容 Rollup 的钩子**（Vite 8 下是 Rolldown），�
 
 ## 二、钩子执行顺序与用法
 
-```text
-config                ← 修改配置（可返回新配置）
-configResolved        ← 配置定稿，只读
-configureServer       ← 仅 dev：挂中间件
-options / buildStart  ← 构建开始
-resolveId             ← 模块解析（谁是虚拟模块、往哪找）
-load                  ← 读取模块内容（虚拟模块在这里返回源码）
-transform             ← 转译（TS、Vue、你的改写）
-transformIndexHtml    ← 处理 index.html
-renderChunk           ← 每个 chunk 生成后（构建期）
-generateBundle        ← 产物写盘前（构建期）
-closeBundle           ← 收尾
-```
-
-上面是「典型调用顺序」，但各钩子的触发频率不同：`config` / `configResolved` 在启动时各执行一次；`configureServer` 只在 dev 执行一次；`resolveId` / `load` / `transform` 对每个模块反复执行；`transformIndexHtml` 对每个 HTML 入口执行；`renderChunk` / `generateBundle` 只在 build 期按 chunk 执行。
+| 顺序 | 钩子 | 作用 | 触发频率 |
+| --- | --- | --- | --- |
+| 1 | `config` | 修改配置（可返回新配置） | 启动时 1 次 |
+| 2 | `configResolved` | 配置定稿，只读 | 启动时 1 次 |
+| 3 | `configureServer` | 仅 dev：挂中间件 | 仅 dev 启动时 1 次 |
+| 4 | `options` | 调整打包器输入选项 | 构建开始前 |
+| 5 | `buildStart` | 构建开始，初始化状态 | dev 启动 / 每次 build 1 次 |
+| 6 | `resolveId` | 模块解析（谁是虚拟模块、往哪找） | 每个模块 |
+| 7 | `load` | 读取模块内容（虚拟模块在这里返回源码） | 每个模块 |
+| 8 | `transform` | 转译（TS、Vue、你的改写） | 每个模块 |
+| 9 | `transformIndexHtml` | 处理 index.html | 每个 HTML 入口 |
+| 10 | `renderChunk` | 每个 chunk 生成后（构建期） | 仅 build，每个 chunk |
+| 11 | `generateBundle` | 产物写盘前（构建期） | 仅 build，每次构建 1 次 |
+| 12 | `closeBundle` | 收尾 | 构建结束 / dev 服务器关闭时 |
 
 排序规则：
 
