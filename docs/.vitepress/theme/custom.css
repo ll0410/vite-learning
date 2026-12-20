@@ -1,0 +1,30 @@
+/* 放宽正文列宽，并收缩左右留白，避免正文被侧边栏与右侧目录夹得过窄 */
+html .VPDoc.has-sidebar.has-aside .content-container {
+  max-width: 900px;
+}
+
+@media (min-width: 960px) {
+  div.VPDoc.has-sidebar {
+    padding-left: 24px;
+    padding-right: 24px;
+  }
+}
+
+@media (min-width: 1280px) {
+  .VPDoc.has-sidebar .content {
+    padding-left: 16px;
+    padding-right: 16px;
+  }
+
+  .VPDoc.has-sidebar .aside {
+    max-width: 240px;
+    padding-left: 16px;
+  }
+}
+
+/* 宽屏下允许整体布局更宽，正文随之扩展 */
+@media (min-width: 1600px) {
+  :root {
+    --vp-layout-max-width: 1600px;
+  }
+}

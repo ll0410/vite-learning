@@ -1,6 +1,7 @@
 import { defineComponent, h, nextTick, watch } from 'vue'
 import { inBrowser, useData, type Theme } from 'vitepress'
 import DefaultTheme from 'vitepress/theme'
+import './custom.css'
 
 export default {
   extends: DefaultTheme,
