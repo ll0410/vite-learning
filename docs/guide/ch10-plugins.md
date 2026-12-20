@@ -34,7 +34,7 @@ Vite 的插件接口**兼容 Rollup 的钩子**（Vite 8 下是 Rolldown），�
 - 纯构建相关的 Rollup 插件大多能直接用。
 - Vite 额外提供 dev 专用钩子（`configureServer`、`transformIndexHtml`、`handleHotUpdate` 等）。
 
-## 二、钩子执行顺序
+## 二、钩子执行顺序与用法
 
 ```text
 config                ← 修改配置（可返回新配置）
@@ -50,12 +50,283 @@ generateBundle        ← 产物写盘前（构建期）
 closeBundle           ← 收尾
 ```
 
+上面是「典型调用顺序」，但各钩子的触发频率不同：`config` / `configResolved` 在启动时各执行一次；`configureServer` 只在 dev 执行一次；`resolveId` / `load` / `transform` 对每个模块反复执行；`transformIndexHtml` 对每个 HTML 入口执行；`renderChunk` / `generateBundle` 只在 build 期按 chunk 执行。
+
 排序规则：
 
 1. `enforce: 'pre'` 的插件排最前
 2. 普通插件按数组顺序
 3. `enforce: 'post'` 排最后
 4. Vite 内置插件穿插其中（`@vitejs/plugin-vue` 属于普通插件）
+
+单个钩子还可以写成 `{ order: 'pre' | 'post', handler }`，只调整这一个钩子的位置，不影响同一插件的其他钩子。下面按调用顺序逐个说明每个钩子的时机、最小示例，以及插件专栏里的完整案例。
+
+### 1. `config`
+
+```ts
+config(config, env) {
+  // env.command: 'serve' | 'build'；env.mode: 当前 mode
+  if (env.command === 'build') {
+    return {
+      build: { sourcemap: true }, // 返回配置片段，Vite 会与已有配置深合并
+    }
+  }
+}
+```
+
+读取 `vite.config` 之后、配置最终定稿之前，按插件顺序依次调用，返回的片段会合并进配置。dev 和 build 都会执行。
+
+::: details 插件示例（2）
+
+- [07 多租户 / 多品牌差异化构建](../plugins/code-transform/03-tenant-build.md)：按 `TENANT` 读取租户配置并注入 `define` 常量
+- [12 MPA 按入口注入不同标签](../plugins/html-injection/03-mpa-entry.md)：构建时注册 `index` / `admin` 多入口
+
+:::
+
+### 2. `configResolved`
+
+```ts
+configResolved(config) {
+  // 只在这里拿最终值：root、mode、command、plugins 都已确定
+  root = config.root
+}
+```
+
+所有插件的 `config` 合并、Vite 补齐默认值后调用一次。参数是只读的最终配置，不能返回新配置；后续钩子需要 `root` / `mode` 等值时就先保存在这里。
+
+::: details 插件示例（5）
+
+- [02 编译期版本、Git 与环境常量](../plugins/code-generation/02-build-constants.md)：读取最终 `mode` 与 `root`，为虚拟模块收集构建信息
+- [01 自动生成客户端、路由数据与 i18n](../plugins/code-generation/01-generated-modules.md)：保存 `root`，定位项目内的 JSON 输入
+- [03 组件自动注册与约定式路由](../plugins/code-generation/03-auto-discovery.md)：保存 `root`，扫描目录生成约定式模块
+- [04 大体积静态数据按需导出](../plugins/code-generation/04-on-demand-data.md)：保存 `root`，按需读取数据集文件
+- [9 API 自动导入与组件按需引入](../plugins/auto-import/01-auto-import.md)：保存 `root`，为 d.ts 生成确定输出路径
+
+:::
+
+### 3. `configureServer`
+
+```ts
+apply: 'serve',
+configureServer(server) {
+  server.middlewares.use('/api/health', (_req, res) => {
+    res.end('ok')
+  })
+  // 返回一个函数，则在内置中间件安装之后再执行，适合兜底 SPA fallback
+}
+```
+
+仅 dev，服务器启动时调用一次，且在 Vite 内置中间件安装之前（早于 `buildStart`）。直接注册的中间件排在 Vite 内置中间件之前；返回的函数会在内置中间件之后执行。`vite preview` 不会触发此钩子，需要用 `configurePreviewServer`。
+
+::: details 插件示例（5）
+
+- [14 Mock API](../plugins/dev-server/01-mock-api.md)：同源挂载 `/api/mock/users` 接口
+- [15 代理转发兜底](../plugins/dev-server/02-proxy-fallback.md)：模拟主接口失败并返回本地兜底数据
+- [16 运行时配置与清缓存](../plugins/dev-server/03-debug-endpoints.md)：提供 `/config` 与 `/clear-cache` 调试接口
+- [17 模拟 SSO 与内存上传](../plugins/dev-server/04-auth-upload.md)：模拟登录回调与文件上传接口
+- [01 自动生成客户端、路由数据与 i18n](../plugins/code-generation/01-generated-modules.md)：监听输入文件变化，让虚拟模块失效
+
+:::
+
+### 4. `options`
+
+```ts
+options(inputOptions) {
+  // 修改 Rollup / Rolldown 的输入选项，返回的新对象会作为后续插件的输入
+  return { ...inputOptions, treeshake: true }
+}
+```
+
+`configResolved` 之后、`buildStart` 之前调用，作用是调整打包器的输入选项。日常改 `input`、`treeshake` 等优先写在 `vite.config.ts` 的 `build.rolldownOptions` 里，很少单独写这个钩子。
+
+::: details 插件示例
+
+本仓库暂无插件使用。
+
+:::
+
+### 5. `buildStart`
+
+```ts
+buildStart() {
+  // dev 启动或 build 开始各执行一次，watch 重建时再次执行：适合重置状态
+  replaced = 0
+}
+```
+
+dev 下服务器启动之后、首次解析模块之前执行一次；build 下在 `options` 之后、`resolveId` 之前执行一次。适合初始化全局状态、在构建期用 `this.emitFile({ type: 'chunk', ... })` 注册额外 chunk。
+
+::: details 插件示例（3）
+
+- [23 复用 Rollup 兼容逻辑](../plugins/migration/01-legacy-rollup.md)：用 `this.emitFile` 注册额外 chunk
+- [9 API 自动导入与组件按需引入](../plugins/auto-import/01-auto-import.md)：生成编辑器所需的 d.ts 声明文件
+- [21 替换产物占位域名](../plugins/build-output/04-replace-built-assets.md)：每次构建开始时重置替换计数器
+
+:::
+
+### 6. `resolveId`
+
+```ts
+resolveId(source, importer) {
+  // source 是 import 语句里的字符串，importer 是引用方文件
+  if (source === 'virtual:env') return '\0virtual:env'
+  // 返回 null / undefined 表示交给后续插件和默认解析
+}
+```
+
+每次解析模块导入时最先调用的模块钩子，在 `load` 之前。返回字符串（或 `{ id, external }`）表示认领该模块；返回 `null` / `undefined` 交给后续插件。需要基于真实路径解析时，用 `this.resolve(source, importer, { skipSelf: true })` 避免递归调用自己。
+
+::: details 插件示例（5）
+
+- [02 编译期版本、Git 与环境常量](../plugins/code-generation/02-build-constants.md)：把 `virtual:app-info` 映射为 `\0` 内部 ID
+- [01 自动生成客户端、路由数据与 i18n](../plugins/code-generation/01-generated-modules.md)：认领生成的 `virtual:*` 虚拟模块
+- [03 组件自动注册与约定式路由](../plugins/code-generation/03-auto-discovery.md)：认领约定式组件与路由模块
+- [04 大体积静态数据按需导出](../plugins/code-generation/04-on-demand-data.md)：认领按需数据虚拟模块并加上 `\0` 标记
+- [22 自定义文件类型：Markdown / GraphQL / CSV](../plugins/custom-files/01-custom-file-types.md)：把受控 `.md` 导入改写成合成的 `.md.vue` 模块
+
+:::
+
+### 7. `load`
+
+```ts
+load(id) {
+  if (id !== '\0virtual:env') return
+  // 虚拟模块没有磁盘文件，模块源码就在这里返回
+  return 'export default { mode: "production" }'
+}
+```
+
+`resolveId` 得到最终 ID 之后调用，按插件顺序取第一个返回值；都没返回则交给 Vite 默认读取磁盘文件。可以返回源码字符串或 `{ code, map }`；如果用真实文件生成虚拟模块，记得 `this.addWatchFile(file)` 声明依赖。
+
+::: details 插件示例（5）
+
+- [02 编译期版本、Git 与环境常量](../plugins/code-generation/02-build-constants.md)：返回 `virtual:app-info` 的模块源码
+- [01 自动生成客户端、路由数据与 i18n](../plugins/code-generation/01-generated-modules.md)：读取 JSON 并生成 api / routes / i18n 源码
+- [03 组件自动注册与约定式路由](../plugins/code-generation/03-auto-discovery.md)：扫描目录并生成组件注册与路由源码
+- [04 大体积静态数据按需导出](../plugins/code-generation/04-on-demand-data.md)：按 key 读取静态数据并生成导出源码
+- [22 自定义文件类型：Markdown / GraphQL / CSV](../plugins/custom-files/01-custom-file-types.md)：读取 `.md` 并返回包装后的 Vue SFC 源码
+
+:::
+
+### 8. `transform`
+
+```ts
+transform(code, id) {
+  // id 是模块 ID，dev 下可能带 ?vue、?raw 等查询串，先过滤掉不需要处理的
+  if (!id.includes('/src/') || id.includes('?')) return
+  if (!code.includes('console.debug')) return
+  // 返回 undefined 表示不修改；返回 { code, map } 会继续传给下一个插件
+  return { code: code.replace(/^\s*console\.debug\(.*\)\s*$/gm, ''), map: null }
+}
+```
+
+模块加载完成后执行，dev 和 build 都会走；同一个模块按插件顺序依次经过所有 `transform`，上一个插件的输出是下一个插件的输入。`enforce` / `order` 决定你在框架插件转译之前还是之后执行。
+
+::: details 插件示例（6）
+
+- [05 移除 console / debugger / 测试代码](../plugins/code-transform/01-strip-debug.md)：删除 `console`、`debugger` 与 test-only 块
+- [06 组件挂载点埋点自动注入](../plugins/code-transform/02-inject-tracking.md)：在 `enforce: 'pre'` 阶段向 `<script setup>` 注入 `onMounted` 埋点
+- [08 生产配置替换与条件编译](../plugins/code-transform/04-conditional-build.md)：裁剪 `DEV_ONLY` 块并替换环境占位符
+- [9 API 自动导入与组件按需引入](../plugins/auto-import/01-auto-import.md)：向缺失导入的 SFC 插入 `import`
+- [22 自定义文件类型：Markdown / GraphQL / CSV](../plugins/custom-files/01-custom-file-types.md)：把 `.graphql` / `.csv` 转成 ESM 模块
+- [23 复用 Rollup 兼容逻辑](../plugins/migration/01-legacy-rollup.md)：替换 fixture 中的占位字符串
+
+:::
+
+### 9. `transformIndexHtml`
+
+```ts
+transformIndexHtml(html, context) {
+  // context.filename 是当前 HTML 文件路径，可用来区分多入口
+  return {
+    html,
+    tags: [
+      {
+        tag: 'meta',
+        attrs: { name: 'build-stamp', content: stamp }, // stamp 在插件创建时生成
+        injectTo: 'head',
+      },
+    ],
+  }
+}
+```
+
+只处理 HTML 入口。dev 下每次请求 HTML 时执行，build 下生成 HTML 产物时执行；按 `pre` → 普通 → `post` 的顺序调用。可以返回整段 HTML、`tags` 数组或 `{ html, tags }`，返回 `tags` 时由 Vite 负责插入位置。
+
+::: details 插件示例（5）
+
+- [10 注入 CDN、监控与统计脚本](../plugins/html-injection/01-inject-scripts.md)：向 `<head>` 注入外部脚本标签
+- [11 注入 CSP、主题与首屏骨架](../plugins/html-injection/02-head-assets.md)：注入 CSP meta、主题样式并替换挂载点骨架
+- [12 MPA 按入口注入不同标签](../plugins/html-injection/03-mpa-entry.md)：用 `context.filename` 区分 `index` / `admin` 并注入标题与 meta
+- [13 注入 preconnect 性能提示](../plugins/html-injection/04-preconnect.md)：按 origin 生成 `preconnect` 与 `dns-prefetch`
+- 本章 `plugins/append-build-stamp.ts`：向 `head` 注入构建时间戳 meta
+
+:::
+
+### 10. `renderChunk`
+
+```ts
+renderChunk(code) {
+  // 仅构建期；返回 null 表示不修改
+  if (!code.includes('__PUBLIC_ORIGIN__')) return null
+  // 替换结果会参与最终文件名的 hash 计算
+  return { code: code.replaceAll('__PUBLIC_ORIGIN__', 'https://cdn.example.com'), map: null }
+}
+```
+
+仅构建期，每个 chunk 渲染完成后调用，在 `generateBundle` 之前、文件名 hash 定稿之前。适合改写 JS/CSS chunk 内容；返回 `null` 表示不修改。
+
+::: details 插件示例（1）
+
+- [21 替换产物占位域名](../plugins/build-output/04-replace-built-assets.md)：在 hash 定稿前替换 JS chunk 中的占位域名
+
+:::
+
+### 11. `generateBundle`
+
+```ts
+generateBundle(_options, bundle) {
+  // 仅构建期；bundle 的键是输出目录内的相对路径，值是 chunk 或 asset
+  for (const [fileName, output] of Object.entries(bundle)) {
+    if (output.type === 'asset' && fileName.endsWith('.html')) {
+      // 直接修改内存中的产物，写盘前生效
+    }
+  }
+  // 也可以新增产物：
+  // this.emitFile({ type: 'asset', fileName: 'version.json', source: '{}' })
+}
+```
+
+仅构建期，在 `renderChunk` 之后、产物写盘之前调用，拿到完整 `bundle`（chunk + asset），可以新增、修改或删除产物。Vite 内置插件生成的 HTML 等产物较晚才进入 `bundle`，需要等它们定稿时用 `generateBundle: { order: 'post', handler() {} }`。写盘之后是 `writeBundle`，收尾是 `closeBundle`。
+
+::: details 插件示例（5）
+
+- [18 SSR / 资源映射 manifest](../plugins/build-output/01-ssr-manifest.md)：读取入口 chunk，生成 `lab-manifest.json`
+- [19 版本文件与 CDN 清单](../plugins/build-output/02-deployment-artifacts.md)：在 `post` 阶段计算最终哈希，生成 `version.json` 与 `cdn-manifest.json`
+- [20 SRI 与静态托管文件](../plugins/build-output/03-static-deployment.md)：在 `post` 阶段为 HTML 资源补 SRI，生成 `robots.txt` 与 `_headers`
+- [21 替换产物占位域名](../plugins/build-output/04-replace-built-assets.md)：补齐 CSS、HTML 等文本 asset 中的占位域名
+- [23 复用 Rollup 兼容逻辑](../plugins/migration/01-legacy-rollup.md)：产物定稿后记录最终文件名并发射验收 JSON
+
+:::
+
+### 12. `closeBundle`
+
+```ts
+closeBundle() {
+  // 构建结束或 dev 服务器关闭时调用：清理定时器、连接、子进程等
+  clearInterval(timer)
+}
+```
+
+构建产物写完之后、整次构建收尾时调用；dev 下在开发服务器关闭时调用。适合释放插件自己创建的外部资源。
+
+::: details 插件示例
+
+本仓库暂无插件使用。
+
+:::
+
+> 开发期文件变化时还有 `handleHotUpdate` 钩子，可调整 HMR 的影响范围，见 [22 自定义文件类型：Markdown / GraphQL / CSV](../plugins/custom-files/01-custom-file-types.md)。`vite preview` 对应的服务器扩展开口是 `configurePreviewServer`。
 
 ## 三、四个插件逐个拆解
 
